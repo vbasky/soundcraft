@@ -115,6 +115,8 @@ impl SoundApp {
         self.engine.transport.playing = false;
         self.engine.transport.paused = true;
         self.engine.transport.recording = false;
+        // Unlike Stop, Pause leaves the edit selection and the view as they are: the paused
+        // playhead marks where Play resumes, and Stop still moves the insertion and scrolls.
         let pos = self.engine.transport.position;
         self.engine.session_mut().edit.playhead = pos;
     }
