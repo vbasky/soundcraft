@@ -188,6 +188,50 @@ fn pause_keeps_the_playhead_and_play_resumes_from_there() {
     assert_eq!(app.position(), paused_at + i64::from(app.engine.session().sample_rate.hz()) / 4);
 }
 
+/// The clips on `track`, by range.
+fn clip_ranges(app: &SoundApp, track: u64) -> Vec<soundcraft_time::Range> {
+    app.engine.session().track(TrackId(track)).unwrap().clips().iter().map(|c| c.range()).collect()
+}
+
+/// Record, Pause, Play, Stop on a record-enabled track: Pause finishes the take where the
+/// playhead stopped, and Play after it only plays, so Stop neither adds a take nor extends it.
+#[test]
+fn pause_finishes_the_take_and_resuming_does_not_record() {
+    use soundcraft_playback::midi::{MidiInputs, RecordedMidi};
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    // A MIDI pass needs no audio device; the MIDI device is a stand-in.
+    app.midi_inputs = Some(MidiInputs::with_port_names(Vec::new(), vec!["Keys".into()]));
+    let synth = app.run("track.new", json!({"name": "Synth", "kind": "instrument"})).unwrap()["tracks"][0].as_u64().unwrap();
+    app.run("mix.record_arm", json!({"tracks": [synth], "value": true})).unwrap();
+    app.run("transport.record", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert!(app.engine.transport.recording, "{}", app.ui.status);
+    let started = app.position();
+    app.handle_transport(0.5);
+    // What the audio engine hands over: a key pressed during the pass and still down at Pause.
+    let note = |at| RecordedMidi { at, port: 0, status: 0x90, data1: 60, data2: 100 };
+    app.midi_take.push(note(started + 1_000));
+    let paused_at = app.position();
+    assert!(paused_at > started);
+
+    app.run("transport.pause", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert!(!app.engine.transport.recording);
+    assert!(app.engine.transport.paused);
+    let take = soundcraft_time::Range::new(started, paused_at);
+    assert_eq!(clip_ranges(&app, synth), [take], "one take, as long as the time recorded");
+
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.25);
+    assert!(app.is_playing() && !app.engine.transport.recording);
+    assert!(app.position() > paused_at, "Play resumes from the pause");
+    app.midi_take.push(note(app.position()));
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert!(!app.is_playing());
+    assert_eq!(clip_ranges(&app, synth), [take], "no second take, and the first is not extended");
+}
+
 #[test]
 fn space_toggle_pauses_instead_of_stopping_to_the_selection() {
     let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
